@@ -701,7 +701,7 @@
     const WORKER_URL = 'https://bitter-mountain-81e3.vrosik891.workers.dev/';
     const LRCLIB_BASE = 'https://lrclib.net/api';
     const LYRICS_OFFSET = 0.3;
-    const MANUAL_OFFSET_MS = 0;
+    const MANUAL_OFFSET_MS = 4000;
     let clockOffset = 0;
 
     function nowMs() {
@@ -716,17 +716,19 @@
     }
 
     const TIME_SOURCES = [
-      { url: 'https://timeapi.io/api/time/current/zone?timeZone=UTC', read: d => parseUtcIso(d.dateTime) },
-      { url: 'https://worldtimeapi.org/api/timezone/Etc/UTC', read: d => parseUtcIso(d.utc_datetime) }
+      { url: 'https://www.cloudflare.com/cdn-cgi/trace', read: t => parseFloat((t.match(/^ts=(.+)$/m) || [])[1]) * 1000 },
+      { url: 'https://one.one.one.one/cdn-cgi/trace', read: t => parseFloat((t.match(/^ts=(.+)$/m) || [])[1]) * 1000 },
+      { url: 'https://timeapi.io/api/time/current/zone?timeZone=UTC', read: t => parseUtcIso(JSON.parse(t).dateTime) },
+      { url: 'https://worldtimeapi.org/api/timezone/Etc/UTC', read: t => parseUtcIso(JSON.parse(t).utc_datetime) }
     ];
 
     async function measureOffset(source) {
       const t0 = Date.now();
       const response = await fetch(source.url, { cache: 'no-store' });
       if (!response.ok) throw new Error('HTTP ' + response.status);
-      const data = await response.json();
+      const text = await response.text();
       const t1 = Date.now();
-      const serverMs = source.read(data);
+      const serverMs = source.read(text);
       if (!Number.isFinite(serverMs)) throw new Error('bad time');
       return { rtt: t1 - t0, offset: serverMs - (t0 + t1) / 2 };
     }
@@ -738,12 +740,14 @@
           try {
             samples.push(await measureOffset(source));
           } catch (error) {
+            console.warn('Time source failed:', source.url, error);
             break;
           }
         }
         const good = samples.filter(x => x.rtt < 2000).sort((a, b) => a.rtt - b.rtt);
         if (good.length) {
           clockOffset = good[0].offset;
+          console.info('Clock synced via', source.url, 'offset ms:', Math.round(clockOffset));
           return;
         }
       }
