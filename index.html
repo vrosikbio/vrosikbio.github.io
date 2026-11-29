@@ -194,6 +194,10 @@
       mask-image: linear-gradient(to bottom, black 0%, black 78%, transparent 100%);
       -webkit-mask-image: linear-gradient(to bottom, black 0%, black 78%, transparent 100%);
     }
+    .lyrics-inner {
+      transition: transform 0.4s ease;
+      will-change: transform;
+    }
     .lyrics-line {
       padding: 2px 0;
       transition: color 0.25s ease, opacity 0.25s ease, font-weight 0.25s ease;
@@ -516,15 +520,16 @@
     const ageEl = document.getElementById('ageCounter');
     const clockEl = document.getElementById('vlgClock');
     const bdayEl = document.getElementById('bdayLeft');
+    const clockFmt = new Intl.DateTimeFormat('ru-RU', {
+      timeZone: 'Europe/Volgograd',
+      hour: '2-digit', minute: '2-digit', second: '2-digit'
+    });
 
     function updateLiveStats() {
       const now = new Date();
       const ageYears = (now - birthDate) / (365.2425 * 24 * 60 * 60 * 1000);
       ageEl.textContent = ageYears.toFixed(8);
-      clockEl.textContent = new Intl.DateTimeFormat('ru-RU', {
-        timeZone: 'Europe/Volgograd',
-        hour: '2-digit', minute: '2-digit', second: '2-digit'
-      }).format(now);
+      clockEl.textContent = clockFmt.format(now);
 
       const year = now.getFullYear();
       let nextBday = new Date(`${year}-12-10T00:00:00+03:00`);
@@ -533,9 +538,9 @@
       }
       const diffDays = Math.ceil((nextBday - now) / (1000 * 60 * 60 * 24));
       bdayEl.textContent = (diffDays === 365 || diffDays === 0) ? 'TODAY' : `${diffDays}d`;
-      requestAnimationFrame(updateLiveStats);
     }
-    requestAnimationFrame(updateLiveStats);
+    updateLiveStats();
+    setInterval(updateLiveStats, 100);
 
     const quoteText = "Your eyes are so red, it's so cute";
     const quoteTarget = document.getElementById('typedQuote');
@@ -695,6 +700,7 @@
     const DISCORD_ID = '1491053386752196722';
     const WORKER_URL = 'https://bitter-mountain-81e3.vrosik891.workers.dev/';
     const LRCLIB_BASE = 'https://lrclib.net/api';
+    const LYRICS_OFFSET = 0.3;
 
     const spotifyLink = document.getElementById('spotifyLink');
     const spotifyCover = document.getElementById('spotifyCover');
@@ -718,6 +724,7 @@
 
     let lyricsLines = [];
     let lyricsLineEls = [];
+    let lyricsInner = null;
     let lyricsActiveIndex = -1;
     let lyricsIntervalId = null;
     let lyricsFetchController = null;
@@ -822,6 +829,7 @@
     function resetLyricsUI(message = '') {
       lyricsLines = [];
       lyricsLineEls = [];
+      lyricsInner = null;
       lyricsActiveIndex = -1;
       if (lyricsIntervalId) {
         clearInterval(lyricsIntervalId);
@@ -844,17 +852,22 @@
       lyricsBox.innerHTML = '';
       lyricsBox.classList.toggle('scrollable', scrollable);
       lyricsLineEls = [];
+      lyricsInner = null;
       if (!lines.length) {
         resetLyricsUI('Текст не найден для этого трека');
         return;
       }
+
+      lyricsInner = document.createElement('div');
+      lyricsInner.className = 'lyrics-inner';
+      lyricsBox.appendChild(lyricsInner);
 
       lines.forEach((line, idx) => {
         const div = document.createElement('div');
         div.className = 'lyrics-line';
         div.textContent = line.text;
         div.dataset.index = idx;
-        lyricsBox.appendChild(div);
+        lyricsInner.appendChild(div);
         lyricsLineEls.push(div);
       });
       lyricsActiveIndex = -1;
@@ -868,17 +881,14 @@
         el.classList.toggle('active', i === index);
       });
 
-      if (index >= 0 && lyricsLineEls[index]) {
-        const activeEl = lyricsLineEls[index];
-        const boxRect = lyricsBox.getBoundingClientRect();
-        const elRect = activeEl.getBoundingClientRect();
-        const target = elRect.top - boxRect.top + lyricsBox.scrollTop;
-        lyricsBox.scrollTo({ top: target, behavior: 'smooth' });
+      if (index >= 0 && lyricsInner && lyricsLineEls[index] && !lyricsBox.classList.contains('scrollable')) {
+        lyricsInner.style.transform = `translateY(${-lyricsLineEls[index].offsetTop}px)`;
       }
     }
 
     function syncLyricsProgress(elapsedSeconds) {
       if (!lyricsLines.length) return;
+      elapsedSeconds += LYRICS_OFFSET;
       let activeIdx = -1;
       for (let i = 0; i < lyricsLines.length; i++) {
         if (lyricsLines[i].time <= elapsedSeconds) {
@@ -1263,6 +1273,13 @@
 
     fetchDiscordStatus();
     setInterval(fetchDiscordStatus, 5000);
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        lyricsActiveIndex = -1;
+        fetchDiscordStatus();
+      }
+    });
 
     const bgAudio = document.getElementById('bgAudio');
     const soundBtn = document.getElementById('soundBtn');
