@@ -701,6 +701,53 @@
     const WORKER_URL = 'https://bitter-mountain-81e3.vrosik891.workers.dev/';
     const LRCLIB_BASE = 'https://lrclib.net/api';
     const LYRICS_OFFSET = 0.3;
+    const MANUAL_OFFSET_MS = 0;
+    let clockOffset = 0;
+
+    function nowMs() {
+      return Date.now() + clockOffset + MANUAL_OFFSET_MS;
+    }
+
+    function parseUtcIso(str) {
+      const m = String(str).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?/);
+      if (!m) return NaN;
+      const ms = m[7] ? Math.round(parseFloat('0.' + m[7]) * 1000) : 0;
+      return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6], ms);
+    }
+
+    const TIME_SOURCES = [
+      { url: 'https://timeapi.io/api/time/current/zone?timeZone=UTC', read: d => parseUtcIso(d.dateTime) },
+      { url: 'https://worldtimeapi.org/api/timezone/Etc/UTC', read: d => parseUtcIso(d.utc_datetime) }
+    ];
+
+    async function measureOffset(source) {
+      const t0 = Date.now();
+      const response = await fetch(source.url, { cache: 'no-store' });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const data = await response.json();
+      const t1 = Date.now();
+      const serverMs = source.read(data);
+      if (!Number.isFinite(serverMs)) throw new Error('bad time');
+      return { rtt: t1 - t0, offset: serverMs - (t0 + t1) / 2 };
+    }
+
+    async function syncClock() {
+      for (const source of TIME_SOURCES) {
+        const samples = [];
+        for (let i = 0; i < 3; i++) {
+          try {
+            samples.push(await measureOffset(source));
+          } catch (error) {
+            break;
+          }
+        }
+        const good = samples.filter(x => x.rtt < 2000).sort((a, b) => a.rtt - b.rtt);
+        if (good.length) {
+          clockOffset = good[0].offset;
+          return;
+        }
+      }
+    }
 
     const spotifyLink = document.getElementById('spotifyLink');
     const spotifyCover = document.getElementById('spotifyCover');
@@ -770,7 +817,7 @@
         return;
       }
 
-      const elapsed = Date.now() - activityTimestamps.start;
+      const elapsed = nowMs() - activityTimestamps.start;
       const safeElapsed = Math.max(0, Math.min(elapsed, duration));
       spotifyProgressFill.style.width = `${(safeElapsed / duration) * 100}%`;
       spotifyCurrentTime.textContent = formatActivityTime(safeElapsed);
@@ -917,7 +964,7 @@
 
       lyricsIntervalId = setInterval(() => {
         if (currentTrackPaused || !activityTimestamps) return;
-        const elapsed = (Date.now() - activityTimestamps.start) / 1000;
+        const elapsed = (nowMs() - activityTimestamps.start) / 1000;
         syncLyricsProgress(elapsed);
       }, 250);
     }
@@ -1015,6 +1062,94 @@
       return null;
     }
 
+    const DEFAULT_ACCENT = [52, 211, 153];
+    const ACCENT_BG_LUM = relLuminance([16, 16, 20]);
+
+    function rgbToHsl(r, g, b) {
+      r /= 255; g /= 255; b /= 255;
+      const max = Math.max(r, g, b), min = Math.min(r, g, b);
+      let h = 0, s = 0;
+      const l = (max + min) / 2;
+      if (max !== min) {
+        const d = max - min;
+        s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+        if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+        else if (max === g) h = (b - r) / d + 2;
+        else h = (r - g) / d + 4;
+        h /= 6;
+      }
+      return [h, s, l];
+    }
+
+    function hslToRgb(h, s, l) {
+      if (s === 0) {
+        const v = Math.round(l * 255);
+        return [v, v, v];
+      }
+      const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+      const p = 2 * l - q;
+      const f = t => {
+        if (t < 0) t += 1;
+        if (t > 1) t -= 1;
+        if (t < 1 / 6) return p + (q - p) * 6 * t;
+        if (t < 1 / 2) return q;
+        if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+        return p;
+      };
+      return [Math.round(f(h + 1 / 3) * 255), Math.round(f(h) * 255), Math.round(f(h - 1 / 3) * 255)];
+    }
+
+    function relLuminance(rgb) {
+      const ch = v => {
+        v /= 255;
+        return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+      };
+      return 0.2126 * ch(rgb[0]) + 0.7152 * ch(rgb[1]) + 0.0722 * ch(rgb[2]);
+    }
+
+    function contrastOnBg(rgb) {
+      return (relLuminance(rgb) + 0.05) / (ACCENT_BG_LUM + 0.05);
+    }
+
+    function fitAccent(rgb) {
+      let [h, s, l] = rgbToHsl(rgb[0], rgb[1], rgb[2]);
+      if (s > 0.08) s = Math.max(s, 0.4);
+      l = Math.max(l, 0.55);
+      let result = hslToRgb(h, s, l);
+      while (contrastOnBg(result) < 4.5 && l < 0.95) {
+        l += 0.02;
+        result = hslToRgb(h, s, l);
+      }
+      return result;
+    }
+
+    function setAccent(rgb) {
+      const fitted = fitAccent(rgb);
+      document.documentElement.style.setProperty('--accent', `rgb(${fitted[0]}, ${fitted[1]}, ${fitted[2]})`);
+      document.documentElement.style.setProperty('--accent-glow', `rgba(${fitted[0]}, ${fitted[1]}, ${fitted[2]}, 0.25)`);
+    }
+
+    function pickAccentColor(thief, image) {
+      let palette = null;
+      try {
+        palette = thief.getPalette(image, 6);
+      } catch (error) {
+        palette = null;
+      }
+      if (!palette || !palette.length) return thief.getColor(image);
+      let best = palette[0];
+      let bestScore = -1;
+      palette.forEach(c => {
+        const [, s, l] = rgbToHsl(c[0], c[1], c[2]);
+        const score = s * (1 - Math.abs(l - 0.55));
+        if (score > bestScore) {
+          bestScore = score;
+          best = c;
+        }
+      });
+      return best;
+    }
+
     function updateAccentFromImage(imageUrl) {
       if (!imageUrl || typeof ColorThief === 'undefined') return;
 
@@ -1023,11 +1158,7 @@
         image.crossOrigin = 'anonymous';
         image.onload = () => {
           try {
-            const color = new ColorThief().getColor(image);
-            const rgb = `rgb(${color[0]}, ${color[1]}, ${color[2]})`;
-            const glow = `rgba(${color[0]}, ${color[1]}, ${color[2]}, 0.25)`;
-            document.documentElement.style.setProperty('--accent', rgb);
-            document.documentElement.style.setProperty('--accent-glow', glow);
+            setAccent(pickAccentColor(new ColorThief(), image));
           } catch (error) {
             if (!allowProxy && /^https?:\/\//i.test(imageUrl)) {
               const cleanUrl = imageUrl.replace(/^https?:\/\//i, '');
@@ -1049,6 +1180,7 @@
 
     function setActivityCover(imageUrl, destinationUrl = '#', openInNewTab = false) {
       if (!imageUrl) {
+        setAccent(DEFAULT_ACCENT);
         spotifyLink.style.display = 'none';
         spotifyCover.removeAttribute('src');
         spotifyLink.removeAttribute('target');
@@ -1271,12 +1403,15 @@
       }
     }
 
+    syncClock();
+    setInterval(syncClock, 300000);
     fetchDiscordStatus();
     setInterval(fetchDiscordStatus, 5000);
 
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) {
         lyricsActiveIndex = -1;
+        syncClock();
         fetchDiscordStatus();
       }
     });
