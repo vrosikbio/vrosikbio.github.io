@@ -349,6 +349,24 @@
     }
     .sound-btn:hover { color: var(--text); border-color: var(--border-strong); }
 
+    .bday-block { display: none; flex-direction: column; align-items: center; gap: 8px; }
+    .bday-btn {
+      width: 100%; font-family: var(--mono); font-size: 14px; font-weight: 600;
+      letter-spacing: 0.02em; color: #07110d; border: none; border-radius: 14px;
+      padding: 14px 18px; cursor: pointer;
+      background: linear-gradient(135deg, var(--accent), #fbbf24);
+      box-shadow: 0 0 24px var(--accent-glow);
+      animation: bdayPulse 2s ease-in-out infinite;
+      transition: transform 0.2s ease, opacity 0.2s ease;
+    }
+    .bday-btn:hover:not(:disabled) { transform: translateY(-2px); }
+    .bday-btn:disabled { animation: none; opacity: 0.6; cursor: default; box-shadow: none; }
+    .bday-count { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+    @keyframes bdayPulse {
+      0%, 100% { box-shadow: 0 0 18px var(--accent-glow); }
+      50% { box-shadow: 0 0 34px var(--accent); }
+    }
+
     @media (max-width: 780px) {
       .col-7, .col-5, .col-4, .col-8 { grid-column: span 12; }
       .project-grid { grid-template-columns: 1fr; }
@@ -426,6 +444,10 @@
               <div class="stat-val" id="bdayLeft">--d</div>
               <div class="stat-lbl">To B-Day</div>
             </div>
+          </div>
+          <div class="bday-block" id="bdayBlock">
+            <button class="bday-btn" id="bdayBtn">С днем рождения!</button>
+            <div class="bday-count">Поздравили: <span id="bdayCount">0</span></div>
           </div>
         </div>
       </div>
@@ -515,7 +537,7 @@
   <audio id="bgAudio" loop>
     <source src="music/background.mp3" type="audio/mpeg">
   </audio>
-    <script>
+  <script>
     const birthDate = new Date('2009-12-10T00:00:00+03:00');
     const ageEl = document.getElementById('ageCounter');
     const clockEl = document.getElementById('vlgClock');
@@ -525,19 +547,38 @@
       hour: '2-digit', minute: '2-digit', second: '2-digit'
     });
 
+    const CONGRATS_URL = 'https://mute-field-be6d.vrosik891.workers.dev/';
+    const bdayBlock = document.getElementById('bdayBlock');
+    const bdayBtn = document.getElementById('bdayBtn');
+    const bdayCount = document.getElementById('bdayCount');
+    let bdayYear = null;
+
     function updateLiveStats() {
       const now = new Date();
-      const ageYears = (now - birthDate) / (365.2425 * 24 * 60 * 60 * 1000);
+
+      let fullYears = now.getFullYear() - birthDate.getFullYear();
+      let lastBday = new Date(`${now.getFullYear()}-12-10T00:00:00+03:00`);
+
+      if (now < lastBday) {
+        fullYears--;
+        lastBday = new Date(`${now.getFullYear() - 1}-12-10T00:00:00+03:00`);
+      }
+
+      const nextBday = new Date(`${lastBday.getFullYear() + 1}-12-10T00:00:00+03:00`);
+      const ageYears = fullYears + (now - lastBday) / (nextBday - lastBday);
+
       ageEl.textContent = ageYears.toFixed(8);
       clockEl.textContent = clockFmt.format(now);
 
-      const year = now.getFullYear();
-      let nextBday = new Date(`${year}-12-10T00:00:00+03:00`);
-      if (now >= nextBday) {
-        nextBday = new Date(`${year + 1}-12-10T00:00:00+03:00`);
-      }
       const diffDays = Math.ceil((nextBday - now) / (1000 * 60 * 60 * 24));
-      bdayEl.textContent = (diffDays === 365 || diffDays === 0) ? 'TODAY' : `${diffDays}d`;
+      bdayEl.textContent = (diffDays === 365 || diffDays === 366 || diffDays === 0) ? 'TODAY' : `${diffDays}d`;
+
+      const isBirthday = now - lastBday < 24 * 60 * 60 * 1000;
+      if (isBirthday) {
+        showBirthday(lastBday.getFullYear());
+      } else if (bdayYear !== null) {
+        hideBirthday();
+      }
     }
     updateLiveStats();
     setInterval(updateLiveStats, 100);
@@ -701,11 +742,10 @@
     const WORKER_URL = 'https://bitter-mountain-81e3.vrosik891.workers.dev/';
     const LRCLIB_BASE = 'https://lrclib.net/api';
     const LYRICS_OFFSET = 0.3;
-    const MANUAL_OFFSET_MS = 4000;
     let clockOffset = 0;
 
     function nowMs() {
-      return Date.now() + clockOffset + MANUAL_OFFSET_MS;
+      return Date.now() + clockOffset;
     }
 
     function parseUtcIso(str) {
@@ -1406,6 +1446,60 @@
         activityRequestPending = false;
       }
     }
+
+    function wasCongratulated(year) {
+      try {
+        return localStorage.getItem('congrats-' + year) === '1';
+      } catch (error) {
+        return false;
+      }
+    }
+
+    function showBirthday(year) {
+      if (bdayYear === year) return;
+      bdayYear = year;
+      bdayBlock.style.display = 'flex';
+      const done = wasCongratulated(year);
+      bdayBtn.disabled = done;
+      bdayBtn.textContent = done ? 'Спасибо! 💚' : 'С днем рождения!';
+      loadCongrats();
+    }
+
+    function hideBirthday() {
+      bdayYear = null;
+      bdayBlock.style.display = 'none';
+    }
+
+    async function loadCongrats() {
+      if (bdayYear === null) return;
+      try {
+        const response = await fetch(`${CONGRATS_URL}?year=${bdayYear}`, { cache: 'no-store' });
+        const data = await response.json();
+        bdayCount.textContent = data.count;
+      } catch (error) {
+        console.warn('Congrats load failed:', error);
+      }
+    }
+
+    async function sendCongrats() {
+      if (bdayYear === null) return;
+      bdayBtn.disabled = true;
+      try {
+        const response = await fetch(`${CONGRATS_URL}?year=${bdayYear}`, { method: 'POST' });
+        const data = await response.json();
+        bdayCount.textContent = data.count;
+        try {
+          localStorage.setItem('congrats-' + bdayYear, '1');
+        } catch (error) {}
+        bdayBtn.textContent = 'Спасибо! 💚';
+      } catch (error) {
+        console.warn('Congrats send failed:', error);
+        bdayBtn.disabled = false;
+      }
+    }
+
+    bdayBtn.addEventListener('click', sendCongrats);
+    setInterval(loadCongrats, 10000);
 
     syncClock();
     setInterval(syncClock, 300000);
